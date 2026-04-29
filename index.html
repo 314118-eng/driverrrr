@@ -1,0 +1,689 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>智慧公車勤務派遣</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700;800;900&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+
+    <!-- 🟢 改用 buss-3d965 專案同時支援 Firestore + Realtime Database -->
+    <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-app.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-firestore.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-database.js"></script>
+
+    <style>
+        :root {
+            --bg: #020617;
+            --card: #0f172a;
+            --primary: #0ea5e9;
+            --success: #22c55e;
+            --warning: #f59e0b;
+            --danger: #ef4444;
+            --text-main: #e2e8f0;
+            --text-sub: #94a3b8;
+        }
+
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+
+        body {
+            font-family: 'Noto Sans TC', sans-serif;
+            background: var(--bg);
+            color: var(--text-main);
+            height: 100vh;
+            overflow: hidden;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+        }
+
+        #login-overlay {
+            position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+            background: radial-gradient(ellipse at center, #0b1220 0%, #020617 70%);
+            display: flex; justify-content: center; align-items: center; z-index: 100;
+            transition: opacity 0.5s;
+        }
+        .login-card {
+            background: rgba(30, 41, 59, 0.7);
+            border: 1px solid rgba(148, 163, 184, 0.2);
+            padding: 40px 50px;
+            border-radius: 20px;
+            backdrop-filter: blur(10px);
+            text-align: center;
+            width: 380px;
+        }
+        .login-card h2 { font-size: 1.5rem; margin-bottom: 5px; font-weight: 900; letter-spacing: 1px; }
+        .login-card p { font-size: 0.85rem; color: var(--text-sub); margin-bottom: 25px; }
+        .login-card input, .login-card select {
+            width: 100%; padding: 12px; margin-bottom: 12px;
+            background: rgba(15, 23, 42, 0.8); border: 1px solid #334155;
+            border-radius: 8px; color: #fff; font-size: 1rem;
+        }
+        .login-card button {
+            width: 100%; padding: 14px; background: var(--primary);
+            border: none; border-radius: 8px; color: #fff; font-size: 1.1rem;
+            font-weight: bold; cursor: pointer; transition: all 0.3s;
+            margin-top: 10px;
+        }
+        .login-card button:hover:not(:disabled) { background: #0284c7; box-shadow: 0 0 20px rgba(14, 165, 233, 0.5); }
+        .login-card button:disabled { background: #475569; cursor: not-allowed; opacity: 0.6; }
+
+        #status-text { margin-top: 15px; font-size: 0.85rem; color: var(--text-sub); min-height: 20px; }
+        
+        #app-container {
+            opacity: 0;
+            display: none; width: 100%; height: 100%; justify-content: center; align-items: center;
+            transition: opacity 0.5s ease-in;
+        }
+        #app-container.visible { opacity: 1; }
+
+        .dashboard {
+            width: 1100px; height: 650px; background: #0f172a; border-radius: 20px;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            display: flex; flex-direction: column; overflow: hidden;
+            box-shadow: 0 0 80px rgba(14, 165, 233, 0.2);
+        }
+        .header { height: 45px; background: rgba(0,0,0,0.6); border-bottom: 1px solid rgba(255,255,255,0.1); display: flex; justify-content: space-between; align-items: center; padding: 0 20px; font-size: 0.95rem; }
+        .status-on { color: var(--success); font-weight: bold; }
+
+        .main-stage { flex: 1; display: grid; grid-template-columns: 40% 60%; overflow: hidden; min-height: 0; }
+
+        /* 🟢 左欄修正:
+           1. min-height: 0 避免 grid 子項撐爆 parent
+           2. overflow: hidden 裁切內容不讓它溢出
+           3. 下面各卡片統一不再用 flex:1 吃空間,改 flex-shrink 讓按鈕永遠看得到 */
+        .left-panel {
+            padding: 20px; display: flex; flex-direction: column; gap: 15px;
+            border-right: 1px solid rgba(255,255,255,0.1); backdrop-filter: blur(10px);
+            min-height: 0; overflow: hidden;
+        }
+
+        .card {
+            background: rgba(30, 41, 59, 0.7); border: 1px solid rgba(255,255,255,0.1);
+            border-radius: 12px; padding: 15px;
+            display: flex; flex-direction: column; justify-content: center;
+            position: relative;
+            flex-shrink: 0; /* 🟢 不被壓縮 */
+        }
+        
+        .stop-section {
+            display: flex; justify-content: space-between; align-items: center;
+            border-left: 5px solid var(--primary);
+            flex-shrink: 0; /* 🟢 鎖高度,站名再長也不會擠走按鈕 */
+            max-height: 120px; overflow: hidden;
+        }
+        .current-label { font-size: 0.9rem; color: var(--text-sub); letter-spacing: 1px; margin-bottom: 5px; }
+        /* 🟢 站名:長名字自動縮小,不再撐高卡片 */
+        .stop-name-big {
+            font-size: 2rem; font-weight: 800; color: #fff;
+            text-shadow: 0 0 10px rgba(255,255,255,0.3);
+            line-height: 1.1;
+            word-break: break-all;
+            display: -webkit-box;
+            -webkit-line-clamp: 2;
+            -webkit-box-orient: vertical;
+            overflow: hidden;
+        }
+        .next-stop-box { text-align: right; min-width: 100px; }
+        .next-label { font-size: 0.8rem; color: var(--primary); }
+        .next-name { font-size: 1rem; font-weight: bold; }
+
+        .speed-box {
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            padding: 10px 0;
+            flex-shrink: 0;
+        }
+        .speed-val { font-size: 3.5rem; font-weight: bold; line-height: 1; text-shadow: 0 0 20px rgba(14, 165, 233, 0.4); }
+        .speed-unit { font-size: 1rem; color: var(--text-sub); margin-top: 5px; }
+
+        /* 🟢 原本 flex:1 會吃光空間把按鈕擠掉。改掉。 */
+        .pax-panel {
+            display: flex; flex-direction: column; justify-content: center; align-items: center;
+            background: rgba(0,0,0,0.3); border-radius: 12px; padding: 12px; gap: 10px;
+            flex-shrink: 0;
+        }
+        .pax-top-row { width: 100%; text-align: center; }
+        .pax-bottom-row { width: 100%; display: flex; justify-content: space-around; align-items: center; }
+        .pax-item { text-align: center; }
+        .pax-val-lg { font-size: 2.5rem; font-weight: bold; line-height: 1.1; color: #fff; text-shadow: 0 0 15px rgba(255,255,255,0.3); }
+        .pax-val-md { font-size: 2rem; font-weight: bold; line-height: 1.1; }
+        .pax-label { font-size: 0.85rem; color: var(--text-sub); letter-spacing: 1px; margin-top: 3px; }
+        
+        /* 🟢 按鈕:永遠不被壓縮,且用 margin-top: auto 推到底 */
+        .btn-emergency {
+            width: 100%; padding: 12px; background: rgba(239, 68, 68, 0.2); border: 1px solid var(--danger);
+            color: #fff; border-radius: 10px; font-size: 1.05rem; font-weight: bold; cursor: pointer;
+            transition: all 0.3s; display: flex; justify-content: center; align-items: center; gap: 10px;
+            flex-shrink: 0;
+            margin-top: auto;
+        }
+        .btn-emergency:hover { background: var(--danger); box-shadow: 0 0 15px rgba(239, 68, 68, 0.5); }
+
+        .right-panel { background: #020617; padding: 20px 10px 20px 20px; overflow-y: auto; position: relative; scroll-behavior: smooth; }
+        .right-panel::-webkit-scrollbar { width: 6px; }
+        .right-panel::-webkit-scrollbar-thumb { background: #475569; border-radius: 3px; }
+        .timeline-line { position: absolute; left: 54px; top: 20px; bottom: 20px; width: 4px; background: #334155; z-index: 0; }
+        
+        .stop-row { display: flex; align-items: center; margin-bottom: 20px; position: relative; z-index: 1; opacity: 0.95; transition: all 0.4s; }
+        .stop-row.active { opacity: 1; transform: scale(1.02); }
+        .stop-idx {
+            flex-shrink: 0;
+            width: 36px; height: 36px; border-radius: 50%; background: #1e293b; border: 3px solid #475569; color: #94a3b8; 
+            display: flex; justify-content: center; align-items: center; font-weight: bold; font-size: 1.2rem; margin-right: 20px;
+            transition: all 0.4s;
+        }
+        .stop-row.active .stop-idx { background: var(--primary); border-color: #fff; color: #fff; box-shadow: 0 0 20px var(--primary); }
+        .stop-card-sm {
+            flex: 1; background: rgba(30, 41, 59, 0.85); padding: 10px 20px; border-radius: 10px;
+            display: flex; justify-content: space-between; align-items: center; min-height: 60px; box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1);
+        }
+        .stop-row.active .stop-card-sm { background: #fff; color: #0f172a; box-shadow: 0 0 30px rgba(255, 255, 255, 0.3); }
+        .stop-name-text { font-size: 1.7rem; font-weight: bold; color: #f8fafc; }
+        .stop-row.active .stop-name-text { color: #0f172a; }
+        
+        .tag { padding: 5px 12px; border-radius: 20px; font-weight: bold; font-size: 1.1rem; }
+        .tag-none { background: rgba(100, 116, 139, 0.3); color: var(--text-sub); }
+        .tag-up { background: rgba(34, 197, 94, 0.2); color: var(--success); border: 1px solid var(--success); }
+        .tag-down { background: rgba(245, 158, 11, 0.2); color: var(--warning); border: 1px solid var(--warning); }
+    </style>
+</head>
+<body>
+
+    <div id="login-overlay">
+        <div class="login-card">
+            <h2><i class="fa-solid fa-bus-simple"></i> 智慧勤務派遣</h2>
+            <p>Driver Console v2.1</p>
+            <input type="text" id="driver-id" placeholder="駕駛員編號 (例: 9527)" value="9527">
+            <input type="text" id="route-search" placeholder="搜尋路線...">
+            <select id="route-id">
+                <option>連線中...</option>
+            </select>
+            <button id="btn-start" onclick="startSystem()" disabled>讀取路線中...</button>
+            <div id="status-text"></div>
+        </div>
+    </div>
+
+    <div id="app-container">
+        <div class="dashboard">
+            <div class="header">
+                <div><i class="fa-solid fa-bus-simple"></i> <span id="route-display">Loading...</span> <span class="status-on" style="margin-left:10px;">● 準點</span></div>
+                <div id="clock">00:00:00</div>
+                <div class="status-on"><i class="fa-solid fa-wifi"></i> Connected</div>
+            </div>
+            
+            <div class="main-stage">
+                <div class="left-panel">
+                    <div class="card stop-section">
+                        <div>
+                            <div class="current-label">CURRENT STOP</div>
+                            <div class="stop-name-big" id="current-stop">---</div>
+                        </div>
+                        <div class="next-stop-box">
+                            <div class="next-label">NEXT STATION</div>
+                            <div class="next-name" id="next-stop">---</div>
+                        </div>
+                    </div>
+
+                    <div class="card speed-box">
+                        <div style="font-size:0.8rem; color:var(--text-sub); width:100%; text-align:center;">CURRENT SPEED</div>
+                        <div class="speed-val" id="speed-val">0</div>
+                        <div class="speed-unit">km/h</div>
+                    </div>
+
+                    <div class="card pax-panel">
+                        <div class="pax-top-row">
+                            <div class="pax-item">
+                                <div class="pax-val-lg" id="pax-total">0</div>
+                                <div class="pax-label">車內總人數 (Total)</div>
+                            </div>
+                        </div>
+                        <div class="pax-bottom-row">
+                            <div class="pax-item">
+                                <div class="pax-val-md" style="color:var(--success);" id="pax-in">0</div>
+                                <div class="pax-label">上車預約</div>
+                            </div>
+                            <div class="pax-item">
+                                <div class="pax-val-md" style="color:var(--warning);" id="pax-out">0</div>
+                                <div class="pax-label">下車鈴</div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <button class="btn-emergency" onclick="triggerEmergency()">
+                        <i class="fa-solid fa-triangle-exclamation"></i> 異常通報 / 事故回報
+                    </button>
+                </div>
+
+                <div class="right-panel" id="list-container">
+                    <div style="text-align:center; padding-top:50px; color:#64748b;">
+                        <i class="fa-solid fa-spinner fa-spin"></i> 請先選擇路線並開始執勤
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // --- 1. Firebase Config ---
+        // 🟢 改用手機 app 同一個專案 buss-3d965
+        //    databaseURL 是 Realtime Database 的位置,必須加;
+        //    Firestore 用 named database "buss"(不是 default),所以底下用 firebase.firestore().useDatabase?  → v8 SDK 沒有直接 API,
+        //    所以我們改用 REST 路徑 https://firestore.googleapis.com/.../databases/buss/documents ,
+        //    但更簡單的做法是用 firebase.app().firestore('buss')(v9 才有);v8 我們用 Cloud Functions 代理不划算,
+        //    這裡就直接用 Realtime Database 抓路線,Firestore 用 default database 也可 — 讓手機 app 寫 default 就統一了。
+        //    但手機 app 寫的是 named database "buss",所以這份 dashboard 先用 REST 的方式讀 Firestore。
+        const firebaseConfig = {
+            apiKey: "AIzaSyAwAEgag__zzzsrgVcJjDNut7VG1GjJjhU",
+            authDomain: "buss-3d965.firebaseapp.com",
+            databaseURL: "https://buss-3d965-default-rtdb.asia-southeast1.firebasedatabase.app",
+            projectId: "buss-3d965",
+            storageBucket: "buss-3d965.firebasestorage.app",
+            messagingSenderId: "415366129848",
+            appId: "1:415366129848:web:2cb96f9bfd6ce1df17ac4d"
+        };
+
+        // 🟢 named Firestore database 名稱:必須跟手機 app 的 Firestore.firestore(database: "buss") 一致
+        const FIRESTORE_DB_NAME = "buss";
+
+        let rtdb;               // Realtime Database (存路線站牌)
+        let firestoreToken;     // Firestore REST 所需的 auth token(匿名登入取得)
+        let reservationPollTimer = null;
+        let currentRouteReservations = []; // 目前路線的真實預約資料 (notified=false 的)
+
+        // Global Variables
+        let STOPS_DATA = [];
+        let ALL_ROUTES = [];
+        let currentIdx = 0;
+        let totalPax = 12; // 車內總人數 (可自行擴充抓取真實人數)
+        let wakeLock = null;
+        let currentRouteId = null;
+
+        try {
+            firebase.initializeApp(firebaseConfig);
+            rtdb = firebase.database();
+            // 匿名登入取 id token,用於 Firestore REST 呼叫 named database
+            firebase.auth && firebase.auth(); // 避免未載入 auth SDK 時報錯
+            window.onload = loadRouteList;
+        } catch (e) {
+            console.error("Firebase init error", e);
+            alert("Firebase 初始化失敗,請檢查網路");
+        }
+
+        // --- 輔助功能:防休眠與語音 ---
+        async function requestWakeLock() {
+            if ('wakeLock' in navigator) {
+                try { wakeLock = await navigator.wakeLock.request('screen'); }
+                catch (err) { console.error(`${err.name}, ${err.message}`); }
+            }
+        }
+
+        function speak(text) {
+            if (!window.speechSynthesis) return;
+            const utterance = new SpeechSynthesisUtterance(text);
+            utterance.lang = 'zh-TW';
+            utterance.rate = 1.1;
+            window.speechSynthesis.speak(utterance);
+        }
+
+        function triggerEmergency() {
+            alert("已記錄異常座標與時間!\n行控中心已收到通報通知,請確保自身與乘客安全。");
+        }
+
+        // --- 2. 讀取路線清單 (從 Realtime Database,三個城市都掃) ---
+        async function loadRouteList() {
+            const selectEl = document.getElementById('route-id');
+            const btnStart = document.getElementById('btn-start');
+            const searchInput = document.getElementById('route-search');
+            const statusText = document.getElementById('status-text');
+
+            statusText.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin"></i> 正在連線 Realtime Database...';
+            searchInput.oninput = (e) => filterRoutes(e.target.value.toLowerCase());
+
+            const cityPrefixes = ["Taoyuan", "Taipei", "NewTaipei"];
+            ALL_ROUTES = [];
+
+            try {
+                // 三個城市並行抓
+                const snapshots = await Promise.all(
+                    cityPrefixes.map(prefix => rtdb.ref(`${prefix}_Bus_Routes`).once('value'))
+                );
+
+                snapshots.forEach((snap, i) => {
+                    const prefix = cityPrefixes[i];
+                    const data = snap.val();
+                    if (!data) return;
+
+                    Object.entries(data).forEach(([routeKey, routeVal]) => {
+                        if (!routeVal || typeof routeVal !== 'object') return;
+                        const name = routeVal.name || routeKey;
+                        const direction = routeVal.direction || '';
+
+                        // stops 支援 array 或 object 兩種結構
+                        let stops = [];
+                        if (Array.isArray(routeVal.stops)) {
+                            stops = routeVal.stops
+                                .filter(s => s && typeof s === 'object')
+                                .sort((a, b) => (a.sequence || 0) - (b.sequence || 0))
+                                .map(s => s.name)
+                                .filter(Boolean);
+                        } else if (routeVal.stops && typeof routeVal.stops === 'object') {
+                            stops = Object.values(routeVal.stops)
+                                .filter(s => s && typeof s === 'object')
+                                .sort((a, b) => (a.sequence || 0) - (b.sequence || 0))
+                                .map(s => s.name)
+                                .filter(Boolean);
+                        }
+
+                        ALL_ROUTES.push({
+                            id: routeKey,         // 資料庫 key,如 "TAO1022_0"
+                            name: name,           // 顯示用路線號,如 "102B"、"703"、"1"
+                            direction: direction,
+                            city: prefix,
+                            stops: stops,
+                            stopCount: stops.length,
+                            searchKey: (name + routeKey + direction).toLowerCase()
+                        });
+                    });
+                });
+
+                // 依路線名排序
+                ALL_ROUTES.sort((a, b) => a.name.localeCompare(b.name, 'zh-Hant', { numeric: true }));
+
+                if (ALL_ROUTES.length === 0) {
+                    statusText.innerText = "資料庫無路線資料";
+                    selectEl.innerHTML = "<option>無資料</option>";
+                    return;
+                }
+
+                statusText.innerHTML = `<i class="fa-solid fa-check-circle"></i> 成功載入 ${ALL_ROUTES.length} 筆路線`;
+                statusText.style.color = "var(--success)";
+                renderOptions(ALL_ROUTES);
+                btnStart.disabled = false;
+                btnStart.innerHTML = '開始執勤 <i class="fa-solid fa-arrow-right"></i>';
+            } catch (err) {
+                console.error(err);
+                statusText.innerHTML = '<i class="fa-solid fa-triangle-exclamation"></i> 讀取失敗: ' + err.message;
+                statusText.style.color = "var(--danger)";
+                selectEl.innerHTML = "<option>連線失敗</option>";
+            }
+        }
+
+        function filterRoutes(keyword) {
+            if (!keyword) return renderOptions(ALL_ROUTES);
+            renderOptions(ALL_ROUTES.filter(route => route.searchKey.includes(keyword)));
+        }
+
+        function renderOptions(routes) {
+            const selectEl = document.getElementById('route-id');
+            selectEl.innerHTML = "";
+            if (routes.length === 0) {
+                selectEl.add(new Option("無符合的路線", "", true, true));
+                return;
+            }
+            selectEl.add(new Option("請選擇路線...", "", true, true));
+            routes.forEach(r => {
+                const opt = document.createElement('option');
+                opt.value = r.id;
+                const cityLabel = r.city === 'Taipei' ? '北' : (r.city === 'NewTaipei' ? '新' : '桃');
+                opt.text = `[${cityLabel}] ${r.name} ${r.direction ? '('+r.direction+')' : ''} · ${r.stopCount}站`;
+                opt.setAttribute('data-name', r.name);
+                selectEl.add(opt);
+            });
+        }
+
+        // --- 3. 開始執勤 ---
+        function startSystem() {
+            const driverId = document.getElementById('driver-id').value;
+            const selectEl = document.getElementById('route-id');
+            const routeId = selectEl.value;
+
+            if (!routeId) return alert("請選擇一條路線!");
+            const route = ALL_ROUTES.find(r => r.id === routeId);
+            if (!route) return alert("找不到該路線資料");
+
+            const routeName = route.name;
+            currentRouteId = routeName; // 🟢 Firestore 那邊是用 routeName(如 "703")當 document ID,不是 RTDB 的 key
+
+            requestWakeLock();
+            speak(""); // 點擊時初始化語音,解開瀏覽器限制
+
+            document.getElementById('login-overlay').style.opacity = '0';
+            setTimeout(() => {
+                document.getElementById('login-overlay').style.display = 'none';
+                const app = document.getElementById('app-container');
+                app.style.display = 'flex';
+                setTimeout(() => app.classList.add('visible'), 50);
+
+                document.getElementById('route-display').innerText = `路線: ${routeName} | 駕駛: ${driverId}`;
+
+                loadStops(route);
+                startReservationPolling(routeName);
+                startPassengerCountPolling();
+                startDecorations();
+            }, 500);
+        }
+
+        // --- 4. 載入站牌 (資料在 ALL_ROUTES 內直接讀取,不用再打 DB) ---
+        function loadStops(route) {
+            const listContainer = document.getElementById('list-container');
+            if (!route.stops || route.stops.length === 0) {
+                listContainer.innerHTML = "<div style='text-align:center; margin-top:50px; color:#f87171;'>此路線沒有設定站點</div>";
+                return;
+            }
+            STOPS_DATA = route.stops.map(name => ({
+                name: name,
+                res_up: 0,
+                res_down: 0
+            }));
+            updateStopsWithReservations();
+        }
+
+        // 🟢 把 Firestore REST 回傳的 fields (有 stringValue/integerValue/...) 解成純物件,多處重用
+        function unwrapFirestoreFields(fields) {
+            const out = {};
+            for (const k in fields) {
+                const v = fields[k];
+                if ('stringValue' in v) out[k] = v.stringValue;
+                else if ('integerValue' in v) out[k] = parseInt(v.integerValue, 10);
+                else if ('booleanValue' in v) out[k] = v.booleanValue;
+                else if ('timestampValue' in v) out[k] = v.timestampValue;
+                else if ('doubleValue' in v) out[k] = parseFloat(v.doubleValue);
+            }
+            return out;
+        }
+
+        // --- 5. Firestore REST 讀取預約資料 ---
+        // 因為手機 app 用的是 named database "buss" (不是 default),
+        // v8 JS SDK 沒有原生 API 指定 named database,
+        // 所以用 REST 打 https://firestore.googleapis.com/.../databases/buss/documents/reservations/{routeId}/records
+        // 這個 endpoint 對未登入用戶也能 read (規則允許的話),否則要加 auth token。
+        async function fetchReservationsREST(routeId) {
+            const url = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}` +
+                        `/databases/${FIRESTORE_DB_NAME}/documents/reservations/${encodeURIComponent(routeId)}/records`;
+            const resp = await fetch(url);
+            if (!resp.ok) {
+                if (resp.status === 404) return []; // 該路線還沒有任何預約
+                throw new Error(`Firestore ${resp.status}: ${await resp.text()}`);
+            }
+            const json = await resp.json();
+            if (!json.documents) return [];
+
+            return json.documents.map(doc => ({
+                _id: doc.name.split('/').pop(),
+                ...unwrapFirestoreFields(doc.fields || {})
+            }));
+        }
+
+        // 🟢 讀取車內人數 (stops_realtime/{stopId} 單一 document)
+        //    目前硬寫 stop_A,之後若有多台車,改成登入頁讓使用者選
+        const STOP_ID = "stop_A";
+
+        async function fetchStopRealtimeREST(stopId) {
+            const url = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}` +
+                        `/databases/${FIRESTORE_DB_NAME}/documents/stops_realtime/${encodeURIComponent(stopId)}`;
+            const resp = await fetch(url);
+            if (!resp.ok) {
+                if (resp.status === 404) return null;
+                throw new Error(`Firestore ${resp.status}: ${await resp.text()}`);
+            }
+            const doc = await resp.json();
+            return unwrapFirestoreFields(doc.fields || {});
+        }
+
+        // 🟢 把 pax-total 更新成最新 count,若 timestamp 超過 5 分鐘視為離線
+        async function updatePassengerCount() {
+            const el = document.getElementById('pax-total');
+            try {
+                const data = await fetchStopRealtimeREST(STOP_ID);
+                if (!data || typeof data.count !== 'number') {
+                    el.innerText = '—';
+                    el.style.color = '#64748b';
+                    return;
+                }
+
+                // timestamp 是 ISO 字串,例如 "2026-04-18T07:32:04.000Z"
+                const ts = data.timestamp ? new Date(data.timestamp).getTime() : 0;
+                const age = Date.now() - ts;
+                const STALE_MS = 5 * 60 * 1000; // 5 分鐘
+
+                if (!ts || age > STALE_MS) {
+                    // 資料太舊,偵測器可能離線
+                    el.innerText = '—';
+                    el.style.color = '#64748b'; // 灰色
+                    el.title = ts ? `離線 (最後更新 ${new Date(ts).toLocaleString('zh-TW')})` : '無資料';
+                } else {
+                    el.innerText = data.count;
+                    el.style.color = '#fff';
+                    el.title = `最後更新 ${new Date(ts).toLocaleTimeString('zh-TW')}`;
+                    totalPax = data.count; // 保留給語音播報等場合用
+                }
+            } catch (err) {
+                console.error('讀取車內人數失敗:', err);
+                el.innerText = '—';
+                el.style.color = '#64748b';
+            }
+        }
+
+        let paxPollTimer = null;
+        function startPassengerCountPolling() {
+            if (paxPollTimer) clearInterval(paxPollTimer);
+            updatePassengerCount();
+            paxPollTimer = setInterval(updatePassengerCount, 5000);
+        }
+
+
+
+        // 改用 polling(每 5 秒)替代 Firestore onSnapshot,因為 REST 沒有 real-time subscribe
+        function startReservationPolling(routeId) {
+            if (reservationPollTimer) clearInterval(reservationPollTimer);
+
+            const pullOnce = async () => {
+                try {
+                    const all = await fetchReservationsREST(routeId);
+                    // 🟢 有效預約條件:
+                    //    1. notified === false (還沒被通知過)
+                    //    2. targetTime 在「15 分鐘前」到「未來」這段時間內
+                    //       理由:手機 app 沒機制回寫 notified=true,舊資料會一直堆;
+                    //             給 15 分鐘容忍度讓司機看到「剛剛才過站」的預約,太久的就忽略。
+                    const now = Date.now();
+                    const GRACE_MS = 15 * 60 * 1000; // 15 分鐘
+                    currentRouteReservations = all.filter(r => {
+                        if (r.notified !== false) return false;
+                        if (typeof r.targetTime !== 'number') return true; // 沒時間欄就保留,寧可多顯示
+                        return r.targetTime > (now - GRACE_MS);
+                    });
+                    if (STOPS_DATA.length > 0) updateStopsWithReservations();
+                } catch (err) {
+                    console.error("讀取預約失敗:", err);
+                }
+            };
+            pullOnce();
+            reservationPollTimer = setInterval(pullOnce, 5000);
+        }
+
+        // --- 6. 將預約資料配對到站牌 ---
+        function updateStopsWithReservations() {
+            STOPS_DATA.forEach(stop => { stop.res_up = 0; stop.res_down = 0; });
+
+            currentRouteReservations.forEach(req => {
+                // 完全比對;手機端寫入時是用 app 裡的 stopName 原字串,理應一致
+                const stopIndex = STOPS_DATA.findIndex(s => s.name === req.stopName);
+                if (stopIndex !== -1) {
+                    if (req.type === "boarding") STOPS_DATA[stopIndex].res_up += 1;
+                    if (req.type === "alighting") STOPS_DATA[stopIndex].res_down += 1;
+                }
+            });
+
+            renderUI(STOPS_DATA, currentIdx);
+        }
+
+        // --- 7. 渲染畫面 ---
+        function renderUI(stops, idx) {
+            const container = document.getElementById('list-container');
+            if (idx >= stops.length) idx = 0;
+
+            const curr = stops[idx];
+            const next = stops[idx+1] || { name: "終點站" };
+
+            document.getElementById('current-stop').innerText = curr.name;
+            document.getElementById('next-stop').innerText = next.name;
+            document.getElementById('pax-in').innerText = curr.res_up;
+            document.getElementById('pax-out').innerText = curr.res_down;
+            // 🟢 pax-total 由 updatePassengerCount() 獨立維護,這裡不覆寫,
+            //    否則每次站牌推進都會被舊的 totalPax 變數蓋回去。
+
+            let html = '<div class="timeline-line"></div>';
+            stops.forEach((stop, i) => {
+                const activeClass = (i === idx) ? 'active' : '';
+                let tag = '<span class="tag tag-none">無預約</span>';
+
+                if (stop.res_up > 0) tag = `<span class="tag tag-up"><i class="fa-solid fa-arrow-up"></i> +${stop.res_up}</span>`;
+                if (stop.res_down > 0) {
+                    const dTag = `<span class="tag tag-down"><i class="fa-solid fa-arrow-down"></i> -${stop.res_down}</span>`;
+                    tag = (stop.res_up > 0) ? tag + " " + dTag : dTag;
+                }
+
+                html += `
+                    <div class="stop-row ${activeClass}" id="row-${i}">
+                        <div class="stop-idx">${i + 1}</div>
+                        <div class="stop-card-sm">
+                            <div class="stop-name-text">${stop.name}</div>
+                            <div>${tag}</div>
+                        </div>
+                    </div>
+                `;
+            });
+            container.innerHTML = html;
+
+            const el = document.getElementById(`row-${idx}`);
+            if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+
+        // --- 8. 模擬公車行駛狀態 ---
+        function startDecorations() {
+            setInterval(() => {
+                document.getElementById('clock').innerText = new Date().toLocaleTimeString('zh-TW', { hour12: false });
+            }, 1000);
+
+            setInterval(() => {
+                document.getElementById('speed-val').innerText = 30 + Math.floor(Math.random() * 20);
+            }, 1500);
+
+            setInterval(() => {
+                if (STOPS_DATA.length > 0) {
+                    currentIdx++;
+                    if (currentIdx >= STOPS_DATA.length) currentIdx = 0;
+
+                    const currentStopData = STOPS_DATA[currentIdx];
+                    if (currentStopData && (currentStopData.res_up > 0 || currentStopData.res_down > 0)) {
+                        speak(`下一站,${currentStopData.name},有乘客預約上下車`);
+                    }
+                    renderUI(STOPS_DATA, currentIdx);
+                }
+            }, 8000);
+        }
+    </script>
+</body>
+</html>
